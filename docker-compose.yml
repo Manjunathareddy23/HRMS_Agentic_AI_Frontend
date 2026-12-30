@@ -1,0 +1,51 @@
+# Local full stack: PostgreSQL, Redis, API, Celery workers, beat and web. Set POSTGRES_PASSWORD and JWT_SECRET first.
+x-backend: &backend
+  build: ./backend
+  environment:
+    APP_ENV: dev # persona sign-in; use APP_ENV=production + AUTH_MODE=oidc outside your machine
+    DATABASE_URL: postgresql+psycopg://hiredesk:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@db:5432/hiredesk
+    REDIS_URL: redis://redis:6379/0
+    ASYNC_AGENTS: "true"
+    JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET to 32+ random characters}
+    PORTKEY_API_KEY: ${PORTKEY_API_KEY:-}
+    PORTKEY_VIRTUAL_KEY: ${PORTKEY_VIRTUAL_KEY:-}
+  volumes:
+    - uploads:/app/uploads
+  depends_on:
+    db: { condition: service_healthy }
+    redis: { condition: service_started }
+
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: hiredesk
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      POSTGRES_DB: hiredesk
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U hiredesk"]
+      interval: 5s
+      retries: 10
+  redis:
+    image: redis:7-alpine
+  api:
+    <<: *backend
+    command: sh -c "python -m app.seed && uvicorn app.main:app --host 0.0.0.0 --port 8010"
+  worker:
+    <<: *backend
+    command: celery -A app.workers.celery_app worker -Q urgent,standard --concurrency 4
+  batch-worker:
+    <<: *backend
+    command: celery -A app.workers.celery_app worker -Q batch --concurrency 1
+  beat:
+    <<: *backend
+    command: celery -A app.workers.celery_app beat -s /tmp/celerybeat-schedule
+  web:
+    build: ./frontend
+    ports: ["127.0.0.1:5173:80"]
+    depends_on: [api]
+
+volumes:
+  pgdata:
+  uploads:
